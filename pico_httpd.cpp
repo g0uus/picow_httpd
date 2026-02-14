@@ -12,6 +12,11 @@
 #include "lwip/init.h"
 #include "lwip/apps/httpd.h"
 
+#include "grh_func.h"
+
+using std::cout;
+using std::string;
+
 void httpd_init(void);
 
 static absolute_time_t wifi_connected_time;
@@ -133,36 +138,37 @@ err_t httpd_post_begin(void *connection, const char *uri, const char *http_reque
     return ERR_VAL;
 }
 
-// Return a value for a parameter
+// Return a value for a parameter  - pointer to string 
 char *httpd_param_value(struct pbuf *p, const char *param_name, char *value_buf, size_t value_buf_len) {
-    size_t param_len = strlen(param_name);
-    u16_t param_pos = pbuf_memfind(p, param_name, param_len, 0);
+    const auto param_len = strlen(param_name);
+    const auto param_pos = pbuf_memfind(p, param_name, param_len, 0);
     if (param_pos != 0xFFFF) {
-        u16_t param_value_pos = param_pos + param_len;
+        const auto param_value_pos = param_pos + param_len;
         u16_t param_value_len = 0;
-        u16_t tmp = pbuf_memfind(p, "&", 1, param_value_pos);
+        const auto tmp = pbuf_memfind(p, "&", 1, param_value_pos);
         if (tmp != 0xFFFF) {
             param_value_len = tmp - param_value_pos;
         } else {
             param_value_len = p->tot_len - param_value_pos;
         }
         if (param_value_len > 0 && param_value_len < value_buf_len) {
-            char *result = (char *)pbuf_get_contiguous(p, value_buf, value_buf_len, param_value_len, param_value_pos);
+            const auto result = (char *)pbuf_get_contiguous(p, value_buf, value_buf_len, param_value_len, param_value_pos);
             if (result) {
                 result[param_value_len] = 0;
                 return result;
             }
         }
     }
-    return NULL;
+    return nullptr;
 }
 
+// NOTE WE ALWAYS free the pbuf
 err_t httpd_post_receive_data(void *connection, struct pbuf *p) {
     err_t ret = ERR_VAL;
-    LWIP_ASSERT("NULL pbuf", p != NULL);
+    LWIP_ASSERT("NULL pbuf", p != nullptr);
     if (current_connection == connection) {
         char buf[LED_STATE_BUFSIZE];
-        char *val = httpd_param_value(p, "led_state=", buf, sizeof(buf));
+        const char *val = httpd_param_value(p, "led_state=", buf, sizeof(buf));
         if (val) {
             led_on = (strcmp(val, "ON") == 0) ? true : false;
             cyw43_gpio_set(&cyw43_state, 0, led_on);
@@ -182,19 +188,41 @@ void httpd_post_finished(void *connection, char *response_uri, u16_t response_ur
 }
 #endif
 
+
+
 int main() {
     stdio_init_all();
     if (cyw43_arch_init()) {
-        printf("failed to initialise\n");
+        cout << "failed to initialise\n" << '\n';
         return 1;
     }
     cyw43_arch_enable_sta_mode();
 
+    {
+        // define fixed IP address
+        ip4_addr_t IPaddr;
+        IP4_ADDR(&IPaddr,192,168,0,58); // temporary
+        ip4_addr_t NetMask;
+        IP4_ADDR(&NetMask,255,255,255,0);
+        ip4_addr_t GWaddr;
+        IP4_ADDR(&GWaddr,192,168,0,1);
+        
+        cout << "IPaddr:" <<IptoStr(IPaddr) << " - NetMask:" << IptoStr(NetMask) << " - Gateway:" << IptoStr(GWaddr) << "\n\n"; 
+       
+        cyw43_arch_lwip_guard guard;
+        dhcp_stop(cyw43_state.netif);     // turn off DHCP
+        netif_set_addr( cyw43_state.netif, &IPaddr,&NetMask,&GWaddr); // set the IP addr, gateway & net mask
+    }
+
     char hostname[sizeof(CYW43_HOST_NAME) + 4];
     memcpy(&hostname[0], CYW43_HOST_NAME, sizeof(CYW43_HOST_NAME) - 1);
+
     get_mac_ascii(CYW43_HAL_MAC_WLAN0, 8, 4, &hostname[sizeof(CYW43_HOST_NAME) - 1]);
     hostname[sizeof(hostname) - 1] = '\0';
     netif_set_hostname(&cyw43_state.netif[CYW43_ITF_STA], hostname);
+
+    string hn(CYW43_HOST_NAME);
+    hn += MACtoString(0, false).substr(8,4);
 
     printf("Connecting to WiFi...\n");
     if (cyw43_arch_wifi_connect_timeout_ms(WIFI_SSID, WIFI_PASSWORD, CYW43_AUTH_WPA2_AES_PSK, 30000)) {
@@ -205,29 +233,38 @@ int main() {
     }
     printf("\nReady, running httpd at %s\n", ip4addr_ntoa(netif_ip4_addr(netif_list)));
 
+    cout << "hn:"<< hn << '\n';
+    cout << "MAC:" << MACtoString(0) << '\n';
+
     // start http server
     wifi_connected_time = get_absolute_time();
 
 #if LWIP_MDNS_RESPONDER
     // Setup mdns
-    cyw43_arch_lwip_begin();
-    mdns_resp_init();
-    printf("mdns host name %s.local\n", hostname);
+    {
+        cyw43_arch_lwip_guard guard;
+        //cyw43_arch_lwip_begin();
+        mdns_resp_init();
+        printf("mdns host name %s.local\n", hostname);
 #if LWIP_VERSION_MAJOR >= 2 && LWIP_VERSION_MINOR >= 2
-    mdns_resp_add_netif(&cyw43_state.netif[CYW43_ITF_STA], hostname);
-    mdns_resp_add_service(&cyw43_state.netif[CYW43_ITF_STA], "pico_httpd", "_http", DNSSD_PROTO_TCP, 80, srv_txt, NULL);
+        mdns_resp_add_netif(&cyw43_state.netif[CYW43_ITF_STA], hostname);
+        mdns_resp_add_service(&cyw43_state.netif[CYW43_ITF_STA], "pico_httpd", "_http", DNSSD_PROTO_TCP, 80, srv_txt, NULL);
 #else
-    mdns_resp_add_netif(&cyw43_state.netif[CYW43_ITF_STA], hostname, 60);
-    mdns_resp_add_service(&cyw43_state.netif[CYW43_ITF_STA], "pico_httpd", "_http", DNSSD_PROTO_TCP, 80, 60, srv_txt, NULL);
+        mdns_resp_add_netif(&cyw43_state.netif[CYW43_ITF_STA], hostname, 60);
+        mdns_resp_add_service(&cyw43_state.netif[CYW43_ITF_STA], "pico_httpd", "_http", DNSSD_PROTO_TCP, 80, 60, srv_txt, NULL);
 #endif
-    cyw43_arch_lwip_end();
+        //cyw43_arch_lwip_end();
+    }
 #endif
     // setup http server
-    cyw43_arch_lwip_begin();
-    httpd_init();
-    http_set_cgi_handlers(cgi_handlers, LWIP_ARRAYSIZE(cgi_handlers));
-    http_set_ssi_handler(ssi_example_ssi_handler, ssi_tags, LWIP_ARRAYSIZE(ssi_tags));
-    cyw43_arch_lwip_end();
+    {
+        //cyw43_arch_lwip_begin();
+        cyw43_arch_lwip_guard guard;
+        httpd_init();
+        http_set_cgi_handlers(cgi_handlers, LWIP_ARRAYSIZE(cgi_handlers));
+        http_set_ssi_handler(ssi_example_ssi_handler, ssi_tags, LWIP_ARRAYSIZE(ssi_tags));
+        //cyw43_arch_lwip_end();
+    }
 
     while(true) {
 #if PICO_CYW43_ARCH_POLL

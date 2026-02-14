@@ -42,6 +42,7 @@ set(CMAKE_MODULE_PATH ${CMAKE_MODULE_PATH} ${CMAKE_CURRENT_LIST_DIR})
 
 add_executable(picow_httpd
         pico_httpd.cpp
+        grh_func.h
         )
 target_compile_definitions(picow_httpd PRIVATE
         WIFI_SSID=\"${WIFI_SSID}\"
